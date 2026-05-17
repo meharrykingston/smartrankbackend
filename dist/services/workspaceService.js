@@ -22,7 +22,7 @@ export async function startGuestSession(guestId) {
     let workspace = guestId ? await workspaces.findOne({ guestId }) : null;
     if (!workspace) {
         const workspaceId = uid();
-        workspace = {
+        const newWorkspace = {
             id: workspaceId,
             guestId: guestId ?? uid(),
             username: guestName(),
@@ -33,8 +33,9 @@ export async function startGuestSession(guestId) {
             createdAt: now(),
             updatedAt: now()
         };
-        await workspaces.insertOne(workspace);
+        await workspaces.insertOne(newWorkspace);
         await messages.insertOne(introMessage(workspaceId));
+        workspace = newWorkspace;
     }
     const allMessages = await messages.find({ workspaceId: workspace.id }).sort({ createdAt: 1 }).toArray();
     return { session: toSession(workspace), messages: allMessages };
@@ -60,6 +61,8 @@ export async function sendUserMessage({ workspaceId, guestId, text }) {
     broadcastWorkspace(workspaceId, userMessage);
     broadcastStatus(workspaceId, 'working');
     const updated = await workspaces.findOne({ id: workspaceId });
+    if (!updated)
+        throw new Error('Workspace update failed');
     const allMessages = await messages.find({ workspaceId }).sort({ createdAt: 1 }).toArray();
     return { session: toSession(updated), messages: allMessages };
 }
