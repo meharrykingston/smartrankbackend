@@ -1,49 +1,41 @@
-import Fastify from 'fastify';
-import cors from '@fastify/cors';
+import 'dotenv/config';
+import cookie from '@fastify/cookie';
 import multipart from '@fastify/multipart';
+import Fastify from 'fastify';
 import websocket from '@fastify/websocket';
-import { env } from './config/env.js';
-import { connectMongo, closeMongo } from './db/mongo.js';
-import { authRoutes } from './routes/auth.js';
-import { messageRoutes } from './routes/messages.js';
-import { operatorRoutes } from './routes/operator.js';
-import { sessionRoutes } from './routes/session.js';
-import { uploadRoutes } from './routes/uploads.js';
-import { websocketRoutes } from './routes/ws.js';
-export async function buildServer() {
-    const app = Fastify({ logger: true });
-    await app.register(cors, {
-        origin: [env.frontendUrl, env.adminOrigin, 'http://localhost:5173', 'http://127.0.0.1:5173'],
-        credentials: true
-    });
-    await app.register(multipart, { limits: { fileSize: 25 * 1024 * 1024 } });
-    await app.register(websocket);
-    app.get('/health', async () => ({ ok: true, service: 'smart-rank-fastify', time: new Date().toISOString() }));
-    await sessionRoutes(app);
-    await messageRoutes(app);
-    await operatorRoutes(app);
-    await authRoutes(app);
-    await uploadRoutes(app);
-    await websocketRoutes(app);
-    app.setErrorHandler((error, request, reply) => {
-        request.log.error(error);
-        reply.code(500).send({ error: 'Internal server error' });
-    });
-    return app;
-}
-async function start() {
-    await connectMongo();
-    const app = await buildServer();
-    const close = async () => {
-        await app.close();
-        await closeMongo();
-        process.exit(0);
-    };
-    process.on('SIGINT', close);
-    process.on('SIGTERM', close);
-    await app.listen({ host: env.host, port: env.port });
-}
-start().catch((error) => {
-    console.error(error);
-    process.exit(1);
+import { bootstrapAndValidateChatSchema } from './services/chat-schema.js';
+import { registerRoutes } from './routes/index.js';
+const server = Fastify({ logger: true });
+await server.register(cookie, {
+    secret: process.env.ADMIN_COOKIE_SECRET?.trim() || 'smartrank-admin-cookie-secret-change-me',
 });
+await server.register(multipart, {
+    limits: {
+        fileSize: 20 * 1024 * 1024,
+        files: 1,
+    },
+});
+await server.register(websocket);
+await registerRoutes(server);
+const host = process.env.HOST ?? '0.0.0.0';
+const port = process.env.PORT ? Number(process.env.PORT) : 4100;
+try {
+    const chatSchema = await bootstrapAndValidateChatSchema();
+    if (!chatSchema.ok) {
+        server.log.warn({
+            validation: chatSchema.validation,
+        }, 'Chat schema validation failed, relational chat storage will fall back until schema is available');
+    }
+    else {
+        server.log.info({
+            validation: chatSchema.validation,
+            bootstrappedWithPostgres: chatSchema.bootstrappedWithPostgres,
+        }, 'Chat schema validated');
+    }
+    const address = await server.listen({ host, port });
+    server.log.info(`Backend running at ${address}`);
+}
+catch (error) {
+    server.log.error(error);
+    process.exit(1);
+}

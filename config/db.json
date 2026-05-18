@@ -1,0 +1,9 @@
+{
+  "postgres": {
+    "url": "postgresql://user:password@localhost:5432/growthai"
+  },
+  "mongodb": {
+    "uri": "mongodb://localhost:27017",
+    "db": "growthai"
+  }
+}
