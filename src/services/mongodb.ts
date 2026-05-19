@@ -25,18 +25,45 @@ let client: MongoClient | null = null
 let dbInstance: Db | null = null
 let bucketInstance: GridFSBucket | null = null
 
+function resetMongoState() {
+  client = null
+  dbInstance = null
+  bucketInstance = null
+}
+
 async function ensureClient() {
   const uri = process.env.MONGODB_URI?.trim() ?? ''
   if (!uri) {
     throw new Error('Missing MONGODB_URI')
   }
 
-  client = client ?? new MongoClient(uri)
-  if (!(client as MongoClient & { topology?: unknown }).topology) {
-    await client.connect()
+  const dbName = process.env.MONGODB_DB?.trim() || 'growthai'
+
+  if (!client) {
+    client = new MongoClient(uri, {
+      serverSelectionTimeoutMS: 3000,
+      connectTimeoutMS: 3000,
+    })
   }
 
-  return client
+  try {
+    await client.connect()
+    await client.db(dbName).command({ ping: 1 })
+    return client
+  } catch (error) {
+    const message = error instanceof Error ? error.message.toLowerCase() : ''
+    if (message.includes('topology is closed') || message.includes('pool is closed')) {
+      resetMongoState()
+      client = new MongoClient(uri, {
+        serverSelectionTimeoutMS: 3000,
+        connectTimeoutMS: 3000,
+      })
+      await client.connect()
+      await client.db(dbName).command({ ping: 1 })
+      return client
+    }
+    throw error
+  }
 }
 
 export async function getMongoDb() {

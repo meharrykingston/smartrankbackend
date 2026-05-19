@@ -1,16 +1,16 @@
 # SmartRank Backend
 
-Backend service for SmartRank chat, admin, uploads, agent simulation, and storage integrations.
+Fastify backend for SmartRank with chat, admin controls, Supabase auth/data, and Mongo-backed uploads.
 
-## Setup
+## Development
 
-1. Copy `.env.example` to `.env`
-2. Fill in Supabase, MongoDB, and admin auth values
-3. Install dependencies with `npm install`
-4. Start development server with `npm run dev`
+```bash
+npm install
+npm run dev
+```
 
-## Scripts
+## Build
 
-- `npm run dev`
-- `npm run build`
-- `npm run start`
+```bash
+npm run build
+```

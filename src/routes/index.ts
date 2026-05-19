@@ -16,7 +16,7 @@ import {
 } from '../services/admin-auth.js'
 import { getStoredChatUpload, mongoHealth, storeChatUpload } from '../services/mongodb.js'
 import { postgresHealth } from '../services/postgres.js'
-import { supabaseHealth } from '../services/supabase.js'
+import { signInWithEmailPassword, signUpWithEmailPassword, supabaseHealth } from '../services/supabase.js'
 import {
   addMessage,
   type ChatAttachment,
@@ -27,17 +27,24 @@ import {
   listMessages,
   subscribeChatEvents,
 } from './chat.store.js'
-import { configureChatTaskRunner, enqueueConversationTask } from './chat.tasks.js'
+import { cancelConversationTasks, configureChatTaskRunner, enqueueConversationTask } from './chat.tasks.js'
 import {
+  assertCanCreateConversation,
   assertCanSendUserMessage,
+  getConversationUsage,
   ensureUserProfile,
   getMessageUsage,
   getUserProfile,
+  markEmailAuthenticated,
   markGoogleAuthenticated,
+  resetUserToGuest,
+  updateUserPlan,
 } from './user-profiles.js'
 
 export async function registerRoutes(server: FastifyInstance) {
   const socketsByUser = new Map<string, Set<{ send: (data: string) => void; readyState: number }>>()
+  const AGENT_STATE_PREFIX = '[[state]] '
+  const toAgentState = (text: string) => `${AGENT_STATE_PREFIX}${text}`
 
   const publishUserEvent = (userId: string, payload: Record<string, unknown>) => {
     const sockets = socketsByUser.get(userId)
@@ -91,19 +98,196 @@ export async function registerRoutes(server: FastifyInstance) {
     }
     const profile = await getUserProfile(userId)
     const usage = await getMessageUsage(userId)
+    const conversationUsage = await getConversationUsage(userId)
     return {
       ok: true,
       session: {
         userId,
         isAuthenticated: profile.isAuthenticated,
         provider: profile.provider,
+        plan: profile.plan,
         email: profile.email ?? null,
         name: profile.name ?? null,
         limit: usage.limit,
         used: usage.used,
         remaining: usage.remaining,
+        conversationLimit: conversationUsage.limit,
+        conversationCount: conversationUsage.used,
+        canCreateConversation: conversationUsage.used < conversationUsage.limit,
       },
     }
+  })
+
+  server.post('/api/auth/register', async (request, reply) => {
+    const body = (request.body ?? {}) as {
+      userId?: string
+      email?: string
+      password?: string
+      name?: string
+    }
+    const userId = body.userId?.trim()
+    const email = body.email?.trim().toLowerCase()
+    const password = body.password?.trim()
+    const name = body.name?.trim()
+
+    if (!userId || !email || !password) {
+      return reply.code(400).send({ ok: false, error: 'userId, email, and password are required' })
+    }
+
+    try {
+      const auth = await signUpWithEmailPassword({ email, password, name })
+      const profile = await markEmailAuthenticated({
+        userId,
+        ip: request.ip,
+        email,
+        name: name ?? auth.user.user_metadata?.name,
+      })
+      const usage = await getMessageUsage(userId)
+      const conversationUsage = await getConversationUsage(userId)
+      return reply.send({
+        ok: true,
+        session: {
+          userId,
+          isAuthenticated: profile.isAuthenticated,
+          provider: profile.provider,
+          plan: profile.plan,
+          email: profile.email ?? null,
+          name: profile.name ?? null,
+          limit: usage.limit,
+          used: usage.used,
+          remaining: usage.remaining,
+          conversationLimit: conversationUsage.limit,
+          conversationCount: conversationUsage.used,
+          canCreateConversation: conversationUsage.used < conversationUsage.limit,
+        },
+        auth: {
+          email: auth.user.email ?? email,
+          accessToken: auth.session?.access_token ?? null,
+        },
+      })
+    } catch (error) {
+      const statusCode =
+        typeof error === 'object' && error !== null && 'statusCode' in error
+          ? Number((error as { statusCode?: number }).statusCode) || 500
+          : 500
+      return reply.code(statusCode).send({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Unable to create account',
+      })
+    }
+  })
+
+  server.post('/api/auth/login', async (request, reply) => {
+    const body = (request.body ?? {}) as {
+      userId?: string
+      email?: string
+      password?: string
+    }
+    const userId = body.userId?.trim()
+    const email = body.email?.trim().toLowerCase()
+    const password = body.password?.trim()
+
+    if (!userId || !email || !password) {
+      return reply.code(400).send({ ok: false, error: 'userId, email, and password are required' })
+    }
+
+    try {
+      const auth = await signInWithEmailPassword({ email, password })
+      const profile = await markEmailAuthenticated({
+        userId,
+        ip: request.ip,
+        email,
+        name: auth.user.user_metadata?.name,
+      })
+      const usage = await getMessageUsage(userId)
+      const conversationUsage = await getConversationUsage(userId)
+      return reply.send({
+        ok: true,
+        session: {
+          userId,
+          isAuthenticated: profile.isAuthenticated,
+          provider: profile.provider,
+          plan: profile.plan,
+          email: profile.email ?? null,
+          name: profile.name ?? null,
+          limit: usage.limit,
+          used: usage.used,
+          remaining: usage.remaining,
+          conversationLimit: conversationUsage.limit,
+          conversationCount: conversationUsage.used,
+          canCreateConversation: conversationUsage.used < conversationUsage.limit,
+        },
+        auth: {
+          email: auth.user.email ?? email,
+          accessToken: auth.session?.access_token ?? null,
+        },
+      })
+    } catch (error) {
+      const statusCode =
+        typeof error === 'object' && error !== null && 'statusCode' in error
+          ? Number((error as { statusCode?: number }).statusCode) || 401
+          : 401
+      return reply.code(statusCode).send({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Unable to sign in',
+      })
+    }
+  })
+
+  server.post('/api/auth/logout', async (request, reply) => {
+    const body = (request.body ?? {}) as { userId?: string }
+    const userId = body.userId?.trim()
+    if (!userId) {
+      return reply.code(400).send({ ok: false, error: 'userId is required' })
+    }
+    const profile = await resetUserToGuest(userId, request.ip)
+    const usage = await getMessageUsage(userId)
+    const conversationUsage = await getConversationUsage(userId)
+    return reply.send({
+      ok: true,
+      session: {
+        userId,
+        isAuthenticated: profile.isAuthenticated,
+        provider: profile.provider,
+        plan: profile.plan,
+        email: null,
+        name: null,
+        limit: usage.limit,
+        used: usage.used,
+        remaining: usage.remaining,
+        conversationLimit: conversationUsage.limit,
+        conversationCount: conversationUsage.used,
+        canCreateConversation: conversationUsage.used < conversationUsage.limit,
+      },
+    })
+  })
+
+  server.post('/api/auth/upgrade', async (request, reply) => {
+    const body = (request.body ?? {}) as { userId?: string }
+    const userId = body.userId?.trim()
+    if (!userId) {
+      return reply.code(400).send({ ok: false, error: 'userId is required' })
+    }
+    const profile = await updateUserPlan(userId, 'premium')
+    const usage = await getMessageUsage(userId)
+    const conversationUsage = await getConversationUsage(userId)
+    return reply.send({
+      ok: true,
+      session: {
+        userId,
+        isAuthenticated: profile.isAuthenticated,
+        provider: profile.provider,
+        plan: profile.plan,
+        email: profile.email ?? null,
+        name: profile.name ?? null,
+        limit: usage.limit,
+        used: usage.used,
+        remaining: usage.remaining,
+        conversationLimit: conversationUsage.limit,
+        conversationCount: conversationUsage.used,
+        canCreateConversation: conversationUsage.used < conversationUsage.limit,
+      },
+    })
   })
 
   server.post('/api/auth/google-demo', async (request, reply) => {
@@ -119,17 +303,22 @@ export async function registerRoutes(server: FastifyInstance) {
       name: body.name,
     })
     const usage = await getMessageUsage(userId)
+    const conversationUsage = await getConversationUsage(userId)
     return {
       ok: true,
       session: {
         userId,
         isAuthenticated: profile.isAuthenticated,
         provider: profile.provider,
+        plan: profile.plan,
         email: profile.email ?? null,
         name: profile.name ?? null,
         limit: usage.limit,
         used: usage.used,
         remaining: usage.remaining,
+        conversationLimit: conversationUsage.limit,
+        conversationCount: conversationUsage.used,
+        canCreateConversation: conversationUsage.used < conversationUsage.limit,
       },
     }
   })
@@ -243,12 +432,21 @@ export async function registerRoutes(server: FastifyInstance) {
     try {
       await ensureUserProfile(userId, request.ip)
       await ensureUserState(userId)
+      await assertCanCreateConversation(userId)
       const conversation = await createConversation(userId, body.title)
       return reply.code(201).send({ ok: true, conversation })
     } catch (error) {
-      return reply.code(500).send({
+      const statusCode =
+        typeof error === 'object' && error !== null && 'statusCode' in error
+          ? Number((error as { statusCode?: number }).statusCode) || 500
+          : 500
+      return reply.code(statusCode).send({
         ok: false,
         error: error instanceof Error ? error.message : 'Unable to create conversation',
+        code:
+          typeof error === 'object' && error !== null && 'code' in error
+            ? (error as { code?: string }).code
+            : undefined,
       })
     }
   })
@@ -307,6 +505,9 @@ export async function registerRoutes(server: FastifyInstance) {
 
       if (sender === 'admin') {
         requireAdminAuth(request)
+        if (conversationId) {
+          cancelConversationTasks(conversationId)
+        }
       }
 
       await ensureUserProfile(userId, request.ip)
@@ -515,6 +716,38 @@ export async function registerRoutes(server: FastifyInstance) {
       return reply.code(statusCode).send({
         ok: false,
         error: error instanceof Error ? error.message : 'Unable to send premium prompt',
+      })
+    }
+  })
+
+  server.post('/api/admin/chats/:userId/state', async (request, reply) => {
+    const params = request.params as { userId: string }
+    const body = (request.body ?? {}) as { conversationId?: string; text?: string }
+    const userId = params.userId?.trim()
+    const conversationId = body.conversationId?.trim()
+    const text = body.text?.trim()
+    if (!userId || !conversationId || !text) {
+      return reply.code(400).send({ ok: false, error: 'userId, conversationId, and text are required' })
+    }
+
+    try {
+      requireAdminAuth(request)
+      const message = await addMessage({
+        userId,
+        conversationId,
+        sender: 'admin',
+        text: toAgentState(text),
+        attachments: [],
+      })
+      return reply.code(201).send({ ok: true, message })
+    } catch (error) {
+      const statusCode =
+        typeof error === 'object' && error !== null && 'statusCode' in error
+          ? Number((error as { statusCode?: number }).statusCode) || 500
+          : 500
+      return reply.code(statusCode).send({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Unable to update agent state',
       })
     }
   })

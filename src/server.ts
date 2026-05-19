@@ -1,4 +1,8 @@
 import 'dotenv/config'
+import { writeFile } from 'node:fs/promises'
+import net from 'node:net'
+import { fileURLToPath } from 'node:url'
+import path from 'node:path'
 import cookie from '@fastify/cookie'
 import multipart from '@fastify/multipart'
 import Fastify from 'fastify'
@@ -21,7 +25,29 @@ await server.register(websocket)
 await registerRoutes(server)
 
 const host = process.env.HOST ?? '0.0.0.0'
-const port = process.env.PORT ? Number(process.env.PORT) : 4100
+const preferredPort = process.env.PORT ? Number(process.env.PORT) : 4100
+const backendDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const portFilePath = path.join(backendDir, '.port')
+
+async function canListenOnPort(port: number) {
+  return new Promise<boolean>((resolve) => {
+    const tester = net.createServer()
+    tester.once('error', () => resolve(false))
+    tester.once('listening', () => {
+      tester.close(() => resolve(true))
+    })
+    tester.listen(port, host)
+  })
+}
+
+async function resolvePort(startPort: number) {
+  for (let port = startPort; port < startPort + 50; port += 1) {
+    if (await canListenOnPort(port)) {
+      return port
+    }
+  }
+  throw new Error(`Unable to find an open port starting from ${startPort}`)
+}
 
 try {
   const chatSchema = await bootstrapAndValidateChatSchema()
@@ -42,7 +68,9 @@ try {
     )
   }
 
+  const port = await resolvePort(preferredPort)
   const address = await server.listen({ host, port })
+  await writeFile(portFilePath, String(port), 'utf8')
   server.log.info(`Backend running at ${address}`)
 } catch (error) {
   server.log.error(error)

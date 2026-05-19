@@ -29,6 +29,53 @@ export function getSupabaseClient() {
   return client
 }
 
+export async function signUpWithEmailPassword(input: {
+  email: string
+  password: string
+  name?: string
+}) {
+  const supabase = getSupabaseClient()
+  const createResult = await supabase.auth.admin.createUser({
+    email: input.email,
+    password: input.password,
+    email_confirm: true,
+    user_metadata: input.name ? { name: input.name } : undefined,
+  })
+
+  if (createResult.error) {
+    if (createResult.error.message.toLowerCase().includes('already')) {
+      const conflict = new Error('An account with this email already exists.')
+      ;(conflict as Error & { statusCode?: number }).statusCode = 409
+      throw conflict
+    }
+    throw createResult.error
+  }
+
+  return signInWithEmailPassword({
+    email: input.email,
+    password: input.password,
+  })
+}
+
+export async function signInWithEmailPassword(input: { email: string; password: string }) {
+  const supabase = getSupabaseClient()
+  const result = await supabase.auth.signInWithPassword({
+    email: input.email,
+    password: input.password,
+  })
+
+  if (result.error || !result.data.user) {
+    const authError = new Error(result.error?.message ?? 'Unable to sign in with email.')
+    ;(authError as Error & { statusCode?: number }).statusCode = 401
+    throw authError
+  }
+
+  return {
+    user: result.data.user,
+    session: result.data.session,
+  }
+}
+
 export function hasSupabaseConfig() {
   return Boolean(process.env.SUPABASE_URL?.trim() && process.env.SUPABASE_SERVICE_ROLE_KEY?.trim())
 }

@@ -10,6 +10,7 @@ type TaskRecord = {
   sender: ChatSender
   status: TaskStatus
   timers: NodeJS.Timeout[]
+  pulseIndex: number
 }
 
 type TaskPoster = (input: {
@@ -23,6 +24,9 @@ type TaskPoster = (input: {
 let postTaskMessage: TaskPoster | null = null
 const tasks = new Map<string, TaskRecord>()
 const tasksByConversation = new Map<string, Set<string>>()
+
+const AGENT_STATE_PREFIX = '[[state]] '
+const toAgentState = (text: string) => `${AGENT_STATE_PREFIX}${text}`
 
 const makeId = (prefix: string) => `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
 
@@ -82,6 +86,7 @@ export function enqueueConversationTask(input: {
     sender: input.sender,
     status: 'queued',
     timers: [],
+    pulseIndex: 0,
   }
 
   rememberTask(task)
@@ -91,20 +96,29 @@ export function enqueueConversationTask(input: {
   const sequence = [
     {
       delay: 1200,
-      text: hasAttachments
-        ? `SmartRank is reviewing ${attachmentCount} uploaded asset${attachmentCount > 1 ? 's' : ''}.`
-        : 'SmartRank is reviewing the latest request and gathering context.',
+      text: hasAttachments ? toAgentState('Reading request...') : toAgentState('Reading request...'),
     },
     {
       delay: 3200,
-      text: hasAttachments
-        ? 'Extracting notes from your files and mapping them into the active strategy.'
-        : 'Drafting the next strategy pass and checking campaign direction.',
+      text: hasAttachments ? toAgentState('Extracting signals...') : toAgentState('Finding outcome...'),
     },
     {
-      delay: 6200,
-      text: 'The agent is still running in the background. You can keep chatting while it continues.',
+      delay: 5200,
+      text: toAgentState('Compacting context...'),
     },
+    {
+      delay: 7600,
+      text: toAgentState('Finding leverage...'),
+    },
+    {
+      delay: 9800,
+      text: toAgentState('Structuring response...'),
+    },
+  ]
+  const pulseSequence = [
+    toAgentState('Preparing answer...'),
+    toAgentState('Compacting context...'),
+    toAgentState('Finding leverage...'),
   ]
 
   for (const step of sequence) {
@@ -119,8 +133,20 @@ export function enqueueConversationTask(input: {
         text: step.text,
       })
       if (step === sequence[sequence.length - 1]) {
-        current.status = 'completed'
-        cleanupTask(task.id)
+        const pulseTimer = setInterval(async () => {
+          const liveTask = tasks.get(task.id)
+          if (!liveTask || liveTask.status === 'cancelled') return
+          liveTask.status = 'running'
+          const pulseText = pulseSequence[liveTask.pulseIndex % pulseSequence.length]
+          liveTask.pulseIndex += 1
+          await postTaskMessage?.({
+            userId: task.userId,
+            conversationId: task.conversationId,
+            sender: 'admin',
+            text: pulseText,
+          })
+        }, 12000)
+        current.timers.push(pulseTimer)
       }
     }, step.delay)
     task.timers.push(timer)

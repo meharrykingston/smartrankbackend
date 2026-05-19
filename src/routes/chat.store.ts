@@ -212,18 +212,10 @@ function emit(event: Parameters<ChatListener>[0]) {
   }
 }
 
-async function createDefaultLocalConversation(userId: string) {
-  const initialConversation: ChatConversation = {
-    id: makeId('conv'),
-    title: 'New chat',
-    createdAt: Date.now(),
-    updatedAt: Date.now(),
-    messages: [],
-  }
-
+async function createEmptyLocalState(userId: string) {
   const state: UserChatState = {
     userId,
-    conversations: [initialConversation],
+    conversations: [],
   }
 
   chats.set(userId, state)
@@ -247,7 +239,7 @@ async function loadLocalState(userId: string) {
     }
   }
 
-  return createDefaultLocalConversation(trimmed)
+  return createEmptyLocalState(trimmed)
 }
 
 async function upsertSupabaseUser(userId: string) {
@@ -338,17 +330,6 @@ async function loadSupabaseState(userId: string) {
   if (conversationsResponse.error) throw conversationsResponse.error
 
   let conversationRows = (conversationsResponse.data ?? []) as ChatConversationRow[]
-
-  if (conversationRows.length === 0) {
-    await createSupabaseConversation(trimmed, 'New chat')
-    conversationsResponse = await supabase
-      .from(tables.conversations)
-      .select('id, user_id, title, created_at, updated_at')
-      .eq('user_id', trimmed)
-      .order('updated_at', { ascending: false })
-    if (conversationsResponse.error) throw conversationsResponse.error
-    conversationRows = (conversationsResponse.data ?? []) as ChatConversationRow[]
-  }
 
   const conversationIds = conversationRows.map((row) => row.id)
   let messageRows: ChatMessageRow[] = []
